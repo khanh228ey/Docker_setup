@@ -101,10 +101,12 @@ services:
         hard: 262144
     volumes:
       - clickhouse_data:/var/lib/clickhouse
+    env_file:
+      - ./.env
     environment:
-      - CLICKHOUSE_DB=codechill
-      - CLICKHOUSE_USER=default
-      - CLICKHOUSE_PASSWORD=123456
+      - CLICKHOUSE_DB=${CLICKHOUSE_DB}
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
     ports:
       - "8123:8123" # HTTP interface
       - "9001:9000" # Native TCP protocol (host 9001 -> laravel already uses host 9000)
@@ -175,6 +177,159 @@ services:
     mem_limit: 512m
     cpus: 0.5
 
+  # ==========================================
+  # REDIS
+  # ==========================================
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    command: redis-server --requirepass ${REDIS_PASSWORD} --appendonly yes
+    env_file:
+      - ./.env
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "--no-auth-warning", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - app_network
+    mem_limit: 256m
+    cpus: 0.5
+
+  # ==========================================
+  # REDIS UI (RedisInsight)
+  # ==========================================
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: redisinsight
+    ports:
+      - "5540:5540"
+    volumes:
+      - redisinsight_data:/data
+    depends_on:
+      - redis
+    networks:
+      - app_network
+    mem_limit: 256m
+    cpus: 0.5
+
+  # ==========================================
+  # TEMPORAL - Postgres backend
+  # ==========================================
+  temporal-postgresql:
+    image: postgres:15-alpine
+    container_name: temporal-postgresql
+    env_file:
+      - ./.env
+    environment:
+      - POSTGRES_USER=${TEMPORAL_POSTGRES_USER}
+      - POSTGRES_PASSWORD=${TEMPORAL_POSTGRES_PASSWORD}
+    volumes:
+      - temporal_postgresql_data:/var/lib/postgresql/data
+    ports:
+      - "5433:5432" # 5432 host để trống cho Postgres app sau này
+    networks:
+      - app_network
+    mem_limit: 512m
+    cpus: 1.0
+
+  # ==========================================
+  # TEMPORAL - server
+  # ==========================================
+  temporal:
+    image: temporalio/auto-setup:latest
+    container_name: temporal
+    env_file:
+      - ./.env
+    environment:
+      - DB=postgres12
+      - DB_PORT=5432
+      - POSTGRES_USER=${TEMPORAL_POSTGRES_USER}
+      - POSTGRES_PWD=${TEMPORAL_POSTGRES_PASSWORD}
+      - POSTGRES_SEEDS=temporal-postgresql
+    depends_on:
+      - temporal-postgresql
+    ports:
+      - "7233:7233"
+    networks:
+      - app_network
+    mem_limit: 512m
+    cpus: 1.0
+
+  # ==========================================
+  # TEMPORAL - Web UI
+  # ==========================================
+  temporal-ui:
+    image: temporalio/ui:latest
+    container_name: temporal-ui
+    environment:
+      - TEMPORAL_ADDRESS=temporal:7233
+      - TEMPORAL_CORS_ORIGINS=http://localhost:3000
+    ports:
+      - "8088:8080" # 8080 đã bị nginx dùng nên map ra 8088
+    depends_on:
+      - temporal
+    networks:
+      - app_network
+    mem_limit: 256m
+    cpus: 0.5
+
+  # ==========================================
+  # TEMPORAL - admin CLI (tctl / temporal)
+  # ==========================================
+  temporal-admin-tools:
+    image: temporalio/admin-tools:latest
+    container_name: temporal-admin-tools
+    environment:
+      - TEMPORAL_ADDRESS=temporal:7233
+      - TEMPORAL_CLI_ADDRESS=temporal:7233
+    depends_on:
+      - temporal
+    stdin_open: true
+    tty: true
+    networks:
+      - app_network
+    mem_limit: 256m
+    cpus: 0.5
+
+  # ==========================================
+  # NATS (JetStream enabled)
+  # ==========================================
+  nats:
+    image: nats:2.10-alpine
+    container_name: nats
+    command: "-js -sd /data -m 8222"
+    volumes:
+      - nats_data:/data
+    ports:
+      - "4222:4222" # client
+      - "8222:8222" # HTTP monitoring
+    networks:
+      - app_network
+    mem_limit: 256m
+    cpus: 0.5
+
+  # ==========================================
+  # NATS UI (NUI)
+  # ==========================================
+  nats-nui:
+    image: ghcr.io/nats-nui/nui:latest
+    container_name: nats-nui
+    ports:
+      - "31311:31311"
+    volumes:
+      - nats_nui_data:/db
+    depends_on:
+      - nats
+    networks:
+      - app_network
+    mem_limit: 128m
+    cpus: 0.5
+
 networks:
   app_network:
     driver: bridge
@@ -185,3 +340,8 @@ volumes:
   laravel_vendor:
   clickhouse_data:
   kafka_data:
+  redis_data:
+  redisinsight_data:
+  temporal_postgresql_data:
+  nats_data:
+  nats_nui_data:
