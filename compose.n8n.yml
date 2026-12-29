@@ -1,0 +1,78 @@
+x-n8n: &n8n
+  restart: unless-stopped
+  env_file: .env.n8n
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  n8n:
+    <<: *n8n
+    image: n8nio/n8n:3.7.6
+    stop_grace_period: 45s
+    ports:
+      - "127.0.0.1:${N8N_HOST_PORT:-5678}:5678"
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+      GENERIC_TIMEZONE: Asia/Ho_Chi_Minh
+      N8N_EDITOR_BASE_URL: http://localhost:${N8N_HOST_PORT:-5678}/
+      N8N_WEBHOOK_URL: http://localhost:${N8N_HOST_PORT:-5678}/
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_RUNNERS_MODE: external
+      N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
+      N8N_CONCURRENCY_PRODUCTION_LIMIT: "4"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: "5000"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks: [app_network, n8n_internal]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:5678/healthz/readiness')
+          .then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
+      start_period: 60s
+      start_interval: 5s
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    mem_limit: 1g
+    cpus: 1.5
+
+  n8n-runners:
+    <<: *n8n
+    image: n8nio/runners:3.7.6
+    depends_on:
+      n8n:
+        condition: service_healthy
+    environment:
+      N8N_RUNNERS_TASK_BROKER_URI: http://n8n:5679
+      N8N_RUNNERS_MAX_CONCURRENCY: "2"
+    networks: [n8n_internal]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5680/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      start_interval: 3s
+      retries: 3
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1.0
+
+networks:
+  app_network:
+    driver: bridge
+  n8n_internal:
+    internal: true
+
+volumes:
+  n8n_data:

@@ -1,11 +1,27 @@
-version: "3.8"
+x-service: &service
+  networks: [app_network]
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
 
 services:
+  n8n:
+    extends:
+      file: compose.n8n.yml
+      service: n8n
+    profiles: [n8n]
 
-  # ==========================================
-  # NGINX - reverse proxy
-  # ==========================================
+  n8n-runners:
+    extends:
+      file: compose.n8n.yml
+      service: n8n-runners
+    profiles: [n8n]
+
+  # Web development
   nginx:
+    <<: *service
     image: nginx:alpine
     container_name: nginx
     ports:
@@ -13,21 +29,19 @@ services:
     volumes:
       - ./default.conf:/etc/nginx/templates/default.conf.template:ro
       - ../laravel_service/public:/var/www/laravel/public:ro
-    env_file:
-      - ./.env
+    environment:
+      LARAVEL_SERVER_NAMES: ${LARAVEL_SERVER_NAMES}
+      NEST_SERVER_NAMES: ${NEST_SERVER_NAMES}
+      REACT_SERVER_NAMES: ${REACT_SERVER_NAMES}
     depends_on:
       - laravel
       - nestjs
       - reactjs
-    networks:
-      - app_network
     mem_limit: 128m
     cpus: 0.5
 
-  # ==========================================
-  # LARAVEL - PHP-FPM
-  # ==========================================
   laravel:
+    <<: *service
     build:
       context: ..
       dockerfile: docker/Dockerfile.laravel
@@ -40,15 +54,11 @@ services:
       - "9000:9000"
     environment:
       - COMPOSER_ALLOW_SUPERUSER=1
-    networks:
-      - app_network
     mem_limit: 512m
     cpus: 1.0
 
-  # ==========================================
-  # NESTJS
-  # ==========================================
   nestjs:
+    <<: *service
     build:
       context: ..
       dockerfile: docker/Dockerfile.nestjs
@@ -62,15 +72,11 @@ services:
     environment:
       - CHOKIDAR_USEPOLLING=true
       - CHOKIDAR_INTERVAL=1000
-    networks:
-      - app_network
     mem_limit: 1g
     cpus: 1.5
 
-  # ==========================================
-  # REACTJS
-  # ==========================================
   reactjs:
+    <<: *service
     build:
       context: ..
       dockerfile: docker/Dockerfile.react
@@ -84,15 +90,13 @@ services:
     environment:
       - CHOKIDAR_USEPOLLING=true
       - CHOKIDAR_INTERVAL=1000
-    networks:
-      - app_network
     mem_limit: 1g
     cpus: 1.5
 
-  # ==========================================
-  # CLICKHOUSE
-  # ==========================================
+  # Analytics
   clickhouse:
+    <<: *service
+    profiles: [clickhouse]
     image: clickhouse/clickhouse-server:24.8
     container_name: clickhouse
     ulimits:
@@ -101,8 +105,6 @@ services:
         hard: 262144
     volumes:
       - clickhouse_data:/var/lib/clickhouse
-    env_file:
-      - ./.env
     environment:
       - CLICKHOUSE_DB=${CLICKHOUSE_DB}
       - CLICKHOUSE_USER=${CLICKHOUSE_USER}
@@ -115,15 +117,13 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    networks:
-      - app_network
     mem_limit: 1g
     cpus: 1.5
 
-  # ==========================================
-  # KAFKA (KRaft mode, single node)
-  # ==========================================
+  # Kafka (single-node KRaft)
   kafka:
+    <<: *service
+    profiles: [kafka]
     image: apache/kafka:3.8.0
     container_name: kafka
     environment:
@@ -141,26 +141,24 @@ services:
       - KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1
       - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0
       - KAFKA_AUTO_CREATE_TOPICS_ENABLE=true
-      - KAFKA_HEAP_OPTS=-Xmx512m -Xms512m
+      - KAFKA_HEAP_OPTS=-Xmx512m -Xms128m
     volumes:
       - kafka_data:/var/lib/kafka/data
     ports:
       - "9094:9094" # host access (Windows tools, kafkajs ngoài container)
     healthcheck:
-      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
-    networks:
-      - app_network
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS='-Xms32m -Xmx128m' /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+      start_interval: 5s
     mem_limit: 1.5g
     cpus: 1.5
 
-  # ==========================================
-  # KAFKA UI
-  # ==========================================
   kafka-ui:
+    <<: *service
+    profiles: [kafka]
     image: provectuslabs/kafka-ui:latest
     container_name: kafka-ui
     environment:
@@ -172,38 +170,33 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
-    networks:
-      - app_network
     mem_limit: 512m
     cpus: 0.5
 
-  # ==========================================
-  # REDIS
-  # ==========================================
+  # Redis
   redis:
+    <<: *service
+    profiles: [redis]
     image: redis:7-alpine
     container_name: redis
-    command: redis-server --requirepass ${REDIS_PASSWORD} --appendonly yes
-    env_file:
-      - ./.env
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
     ports:
       - "6379:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "--no-auth-warning", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
-    networks:
-      - app_network
     mem_limit: 256m
     cpus: 0.5
 
-  # ==========================================
-  # REDIS UI (RedisInsight)
-  # ==========================================
   redisinsight:
+    <<: *service
+    profiles: [redis]
     image: redis/redisinsight:latest
     container_name: redisinsight
     ports:
@@ -211,20 +204,17 @@ services:
     volumes:
       - redisinsight_data:/data
     depends_on:
-      - redis
-    networks:
-      - app_network
+      redis:
+        condition: service_healthy
     mem_limit: 256m
     cpus: 0.5
 
-  # ==========================================
-  # TEMPORAL - Postgres backend
-  # ==========================================
+  # Temporal
   temporal-postgresql:
+    <<: *service
+    profiles: [temporal]
     image: postgres:15-alpine
     container_name: temporal-postgresql
-    env_file:
-      - ./.env
     environment:
       - POSTGRES_USER=${TEMPORAL_POSTGRES_USER}
       - POSTGRES_PASSWORD=${TEMPORAL_POSTGRES_PASSWORD}
@@ -232,19 +222,20 @@ services:
       - temporal_postgresql_data:/var/lib/postgresql/data
     ports:
       - "5433:5432" # 5432 host để trống cho Postgres app sau này
-    networks:
-      - app_network
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d postgres']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     mem_limit: 512m
     cpus: 1.0
 
-  # ==========================================
-  # TEMPORAL - server
-  # ==========================================
   temporal:
+    <<: *service
+    profiles: [temporal]
     image: temporalio/auto-setup:latest
     container_name: temporal
-    env_file:
-      - ./.env
     environment:
       - DB=postgres12
       - DB_PORT=5432
@@ -252,18 +243,16 @@ services:
       - POSTGRES_PWD=${TEMPORAL_POSTGRES_PASSWORD}
       - POSTGRES_SEEDS=temporal-postgresql
     depends_on:
-      - temporal-postgresql
+      temporal-postgresql:
+        condition: service_healthy
     ports:
       - "7233:7233"
-    networks:
-      - app_network
     mem_limit: 512m
     cpus: 1.0
 
-  # ==========================================
-  # TEMPORAL - Web UI
-  # ==========================================
   temporal-ui:
+    <<: *service
+    profiles: [temporal]
     image: temporalio/ui:latest
     container_name: temporal-ui
     environment:
@@ -273,15 +262,12 @@ services:
       - "8088:8080" # 8080 đã bị nginx dùng nên map ra 8088
     depends_on:
       - temporal
-    networks:
-      - app_network
     mem_limit: 256m
     cpus: 0.5
 
-  # ==========================================
-  # TEMPORAL - admin CLI (tctl / temporal)
-  # ==========================================
   temporal-admin-tools:
+    <<: *service
+    profiles: [temporal]
     image: temporalio/admin-tools:latest
     container_name: temporal-admin-tools
     environment:
@@ -291,15 +277,13 @@ services:
       - temporal
     stdin_open: true
     tty: true
-    networks:
-      - app_network
     mem_limit: 256m
     cpus: 0.5
 
-  # ==========================================
-  # NATS (JetStream enabled)
-  # ==========================================
+  # NATS JetStream
   nats:
+    <<: *service
+    profiles: [nats]
     image: nats:2.10-alpine
     container_name: nats
     command: "-js -sd /data -m 8222"
@@ -308,15 +292,12 @@ services:
     ports:
       - "4222:4222" # client
       - "8222:8222" # HTTP monitoring
-    networks:
-      - app_network
     mem_limit: 256m
     cpus: 0.5
 
-  # ==========================================
-  # NATS UI (NUI)
-  # ==========================================
   nats-nui:
+    <<: *service
+    profiles: [nats]
     image: ghcr.io/nats-nui/nui:latest
     container_name: nats-nui
     ports:
@@ -325,16 +306,17 @@ services:
       - nats_nui_data:/db
     depends_on:
       - nats
-    networks:
-      - app_network
     mem_limit: 128m
     cpus: 0.5
 
 networks:
   app_network:
     driver: bridge
+  n8n_internal:
+    internal: true
 
 volumes:
+  n8n_data:
   nest_node_modules:
   react_node_modules:
   laravel_vendor:
